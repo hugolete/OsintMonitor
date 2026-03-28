@@ -1,3 +1,4 @@
 /.venv
 .env
 /.idea
+x_cookies.json
