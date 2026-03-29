@@ -2,3 +2,4 @@
 .env
 /.idea
 x_cookies.json
+db/osintMonitor.db
