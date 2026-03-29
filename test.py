@@ -62,8 +62,12 @@ async def main():
     list = await client.get_list(os.getenv('LIST_ID'))
 
     tweets = await list.get_tweets()
+    count = 0
 
     for tweet in tweets:
+        count+=1
+        print("Tweet n°", count)
+
         print(tweet.user)
         print(tweet.created_at)
         print(tweet.text)
