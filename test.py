@@ -59,12 +59,15 @@ async def main():
         "x-csrf-token": cookies["ct0"],
     })
 
-    tweets = await client.get_user_tweets('1795547119840821249', 'Tweets')
+    list = await client.get_list(os.getenv('LIST_ID'))
+
+    tweets = await list.get_tweets()
 
     for tweet in tweets:
+        print(tweet.user)
+        print(tweet.created_at)
         print(tweet.text)
         print("\n")
 
-asyncio.run(main())
 
-#TODO test avec liste
+asyncio.run(main())
