@@ -68,7 +68,8 @@ async def main():
         count+=1
         print("Tweet n°", count)
 
-        print(tweet.user)
+        print(tweet.id)
+        print(tweet.user.screen_name)
         print(tweet.created_at)
         print(tweet.text)
         print("\n")
