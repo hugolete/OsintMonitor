@@ -1,0 +1,103 @@
+from db.models import SessionLocal, Group, Keyword
+from sqlalchemy import
+
+
+def addGroup(name:str):
+    db = SessionLocal()
+
+    try:
+        existing = db.query(Group).filter(Group.name.ilike(name)).first()
+        if existing:
+            raise ValueError("Group already exists")
+
+        # Ajout du nouveau groupe
+        new_group = Group(name=name)
+        db.add(new_group)
+        db.commit()
+
+        return new_group.name
+    except Exception as e:
+        db.rollback()
+        raise e
+    finally:
+        db.close()
+
+
+def deleteGroup(id:int):
+    db = SessionLocal()
+
+    try:
+        group = db.query(Group).filter(Group.id==id).first()
+        name = group.name
+        db.delete(group)
+        db.commit()
+
+        return name
+    except Exception as e:
+        db.rollback()
+        raise e
+    finally:
+        db.close()
+
+
+def addKeyword(name:str,group_name:str):
+    db = SessionLocal()
+
+    try:
+        existing = db.query(Keyword).filter(Keyword.word.ilike(name)).first()
+        if existing:
+            raise ValueError("Group already exists")
+
+        group = db.query(Group).filter(Group.name.ilike(group_name)).first()
+
+        new_keyword = Keyword(word=name, group_id=group.id, is_active=True)
+        db.add(new_keyword)
+
+        db.add(new_keyword)
+        db.commit()
+
+        return new_keyword.word
+    except Exception as e:
+        db.rollback()
+        raise e
+    finally:
+        db.close()
+
+
+def deleteKeyword(id:int):
+    db = SessionLocal()
+
+    try:
+        keyword = db.query(Keyword).filter(Keyword.id == id).first()
+        name = keyword.name
+        db.delete(keyword)
+        db.commit()
+
+        return name
+    except Exception as e:
+        db.rollback()
+        raise e
+    finally:
+        db.close()
+
+
+def updateKeyword(keyword_id:int,new_group_id:str=None,new_activity:bool=None):
+    db = SessionLocal()
+
+    try:
+        keyword = db.query(Keyword).filter(Keyword.id == id).first()
+
+        if new_group_id:
+            keyword.group_id = new_group_id
+
+        if new_activity:
+            keyword.is_active = new_activity
+
+        db.commit()
+
+        return keyword_id
+    except Exception as e:
+        db.rollback()
+        raise e
+    finally:
+        db.close()
