@@ -2,7 +2,7 @@ import discord
 import os
 from discord.ext import commands
 from dotenv import load_dotenv
-from crud import addGroup, addKeyword, deleteGroup, deleteKeyword, updateKeyword
+from db_funcs import addGroup, addKeyword, deleteGroup, deleteKeyword, updateKeyword
 
 
 load_dotenv()

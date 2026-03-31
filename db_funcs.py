@@ -1,5 +1,5 @@
-from db.models import SessionLocal, Group, Keyword
-from sqlalchemy import
+from datetime import datetime, timedelta, UTC
+from db.models import SessionLocal, Group, Keyword, Tweet
 
 
 def addGroup(name:str):
@@ -99,5 +99,21 @@ def updateKeyword(keyword_id:int,new_group_id:str=None,new_activity:bool=None):
     except Exception as e:
         db.rollback()
         raise e
+    finally:
+        db.close()
+
+
+#TODO mettre dans une task
+def cleanup_old_tweets():
+    db = SessionLocal()
+
+    try:
+        expiration_limit = datetime.now(UTC) - timedelta(hours=25)
+        deleted_count = db.query(Tweet).filter(Tweet.created_at < expiration_limit).delete()
+        db.commit()
+        print(f"--- Nettoyage : {deleted_count} anciens tweets supprimés ---")
+    except Exception as e:
+        db.rollback()
+        print(f"--- Erreur lors du nettoyage : {e} ---")
     finally:
         db.close()
