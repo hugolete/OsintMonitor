@@ -40,6 +40,7 @@ class Summary(Base):
     generated_at = Column(DateTime, default=datetime.utcnow)
     keywords_snapshot = Column(String) # stockage des derniers mots-clés utilisés pour le résumé
     report_text = Column(Text)
+    group_id = Column(Integer, ForeignKey('groups.id'), nullable=True)  # ForeignKey ajoutée
 
 
 # --- Configuration de la base de données ---
