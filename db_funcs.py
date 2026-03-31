@@ -103,7 +103,6 @@ def updateKeyword(keyword_id:int,new_group_id:str=None,new_activity:bool=None):
         db.close()
 
 
-#TODO mettre dans une task
 def cleanup_old_tweets():
     db = SessionLocal()
 

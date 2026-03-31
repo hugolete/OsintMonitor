@@ -1,8 +1,8 @@
 import discord
 import os
-from discord.ext import commands
+from discord.ext import commands, tasks
 from dotenv import load_dotenv
-from db_funcs import addGroup, addKeyword, deleteGroup, deleteKeyword, updateKeyword
+from db_funcs import addGroup, addKeyword, deleteGroup, deleteKeyword, updateKeyword, cleanup_old_tweets
 
 
 load_dotenv()
@@ -19,6 +19,15 @@ tree = bot.tree
 async def on_ready():
     await tree.sync()
     print(f'{bot.user} has connected to Discord!')
+
+
+@tasks.loop(minutes=60)
+async def maintenance_loop(self):
+    try:
+        cleanup_old_tweets()
+        print("Old tweets cleared")
+    except Exception as e:
+        print("Error while clearing old tweets",e)
 
 
 @tree.command(name="hello", description="Says hello!")
