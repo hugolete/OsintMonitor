@@ -92,12 +92,11 @@ async def delete_keyword(interaction: discord.Interaction, name: str):
 
 
 @tree.command(name="edit-keyword", description="Edit a keyword")
-async def edit_keyword(interaction: discord.Interaction, id:int,activity:bool):
+async def edit_keyword(interaction: discord.Interaction, id:int,activity:bool=None,group_id:int=None):
     await interaction.response.defer(ephemeral=True)
 
     try:
-        #TODO a fix
-        keyword_id = updateKeyword(id,activity)
+        keyword_id = updateKeyword(id,group_id,activity)
         await interaction.followup.send(f"Keyword with the id {keyword_id} updated !")
     except Exception as e:
         await interaction.followup.send(f"Error while editing this keyword : {e}")

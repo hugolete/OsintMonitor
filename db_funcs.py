@@ -81,20 +81,21 @@ def deleteKeyword(id:int):
         db.close()
 
 
-def updateKeyword(keyword_id:int,new_group_id:str=None,new_activity:bool=None):
+def updateKeyword(keyword_id:int,new_group_id:int=None,new_activity:bool=None):
     db = SessionLocal()
 
     try:
-        keyword = db.query(Keyword).filter(Keyword.id == id).first()
+        keyword = db.query(Keyword).filter(Keyword.id == keyword_id).first()
+        if not keyword:
+            raise Exception(f"Keyword with ID {keyword_id} not found in database.")
 
-        if new_group_id:
+        if new_group_id is not None:
             keyword.group_id = new_group_id
 
-        if new_activity:
+        if new_activity is not None:
             keyword.is_active = new_activity
 
         db.commit()
-
         return keyword_id
     except Exception as e:
         db.rollback()
