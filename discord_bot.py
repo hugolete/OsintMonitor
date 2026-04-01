@@ -1,9 +1,12 @@
+from datetime import datetime, UTC, timedelta
 import discord
 import os
+from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
-from db_funcs import addGroup, addKeyword, deleteGroup, deleteKeyword, updateKeyword, cleanup_old_tweets
-
+from db.models import SessionLocal, Group, Keyword, Summary, Tweet
+from db_funcs import addGroup, addKeyword, deleteGroup, deleteKeyword, updateKeyword, cleanup_old_tweets, get_cached_summary
+from news_collector import read_tweets
 
 load_dotenv()
 TOKEN = os.getenv('DISCORD_BOT_TOKEN')
@@ -20,14 +23,23 @@ async def on_ready():
     await tree.sync()
     print(f'{bot.user} has connected to Discord!')
 
+    if not fetch_tweets_task.is_running():
+        fetch_tweets_task.start()
+
 
 @tasks.loop(minutes=60)
-async def maintenance_loop(self):
+async def maintenance_loop():
     try:
         cleanup_old_tweets()
         print("Old tweets cleared")
     except Exception as e:
         print("Error while clearing old tweets",e)
+
+
+@tasks.loop(minutes=10)
+async def fetch_tweets_task():
+    print("Mise à jour du flux X...")
+    await read_tweets()
 
 
 @tree.command(name="hello", description="Says hello!")
@@ -80,14 +92,78 @@ async def delete_keyword(interaction: discord.Interaction, name: str):
 
 
 @tree.command(name="edit-keyword", description="Edit a keyword")
-async def edit_keyword(interaction: discord.Interaction, id:int):
+async def edit_keyword(interaction: discord.Interaction, id:int,activity:bool):
     await interaction.response.defer(ephemeral=True)
 
     try:
-        keyword_id = updateKeyword(id)
+        #TODO a fix
+        keyword_id = updateKeyword(id,activity)
         await interaction.followup.send(f"Keyword with the id {keyword_id} updated !")
     except Exception as e:
         await interaction.followup.send(f"Error while editing this keyword : {e}")
+
+
+@bot.tree.command(name="summary", description="Generate a summary of recent events")
+@app_commands.describe(
+    heures="Analysis period",
+    groupe="Specific group to generate a summary for"
+)
+@app_commands.choices(heures=[
+    app_commands.Choice(name="1 hour", value=1),
+    app_commands.Choice(name="2 hours", value=2),
+    app_commands.Choice(name="3 hours", value=3),
+    app_commands.Choice(name="6 hours", value=6),
+    app_commands.Choice(name="12 hours", value=12),
+    app_commands.Choice(name="24 hours", value=24),
+])
+async def summary(
+    interaction: discord.Interaction,
+    heures: app_commands.Choice[int],
+    groupe: str=None
+):
+    await interaction.response.defer(thinking=True)
+    duree_heures = heures.value
+    db = SessionLocal()
+    group_id = None
+    keywords_list = []
+    cache_limit = datetime.now(UTC) - timedelta(minutes=10)
+    time_limit = datetime.now(UTC) - timedelta(hours=duree_heures)
+
+    try:
+        #récupérer groupe & cache
+        if groupe:
+            group = db.query(Group).filter(Group.name == groupe).first()
+            if not group:
+                await interaction.followup.send(f"Le groupe {groupe} n'existe pas.")
+                db.close()
+                return
+
+            group_id = group.id
+            keywords = db.query(Keyword).filter(Keyword.group_id == group_id, Keyword.is_active == True).all()
+            keywords_list = [k.word for k in keywords]
+
+        cached_report = db.query(Summary).filter(
+            Summary.group_id == group_id,
+            Summary.time_range_hours == duree_heures,
+            Summary.generated_at >= cache_limit
+        ).first()
+
+        if cached_report:
+            db.close()
+            header = f"**[{duree_heures}h]** - (Généré il y a {int((datetime.now(UTC) - cached_report.generated_at).seconds / 60)} min)_\n\n"
+            await interaction.followup.send(header + cached_report.report_text)
+            return
+
+        # si pas de cache, fetch les tweets depuis la table SQL
+        tweets = db.query(Tweet).filter(Tweet.created_at >= time_limit).all()
+
+        if not tweets:
+            await interaction.followup.send(f"Désolé, je n'ai aucun tweet en base pour les dernières {duree_heures}h.")
+            db.close()
+            return
+
+        #TODO envoyer les tweets a Gemini + prompt système + variables si group_id et keywords_list sont pas vide
+        #TODO sauvegarder le résumé reçu en cache
 
 
 bot.run(TOKEN)

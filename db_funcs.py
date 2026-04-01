@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta, UTC
-from db.models import SessionLocal, Group, Keyword, Tweet
+from db.models import SessionLocal, Group, Keyword, Tweet, Summary
 
 
 def addGroup(name:str):
@@ -114,5 +114,23 @@ def cleanup_old_tweets():
     except Exception as e:
         db.rollback()
         print(f"--- Erreur lors du nettoyage : {e} ---")
+    finally:
+        db.close()
+
+
+def get_cached_summary(hours: int,group_id: int=0):
+    db = SessionLocal()
+    try:
+        # Seuil de validité du cache (10 minutes)
+        cache_limit = datetime.now(UTC) - timedelta(minutes=10)
+
+        # On cherche un résumé qui match TOUT
+        cached = db.query(Summary).filter(
+            Summary.group_id == group_id,
+            Summary.time_range_hours == hours,
+            Summary.generated_at >= cache_limit
+        ).first()
+
+        return cached # Retourne l'objet ou None
     finally:
         db.close()
