@@ -5,7 +5,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 from google.genai import types, Client
-from db.models import SessionLocal, Group, Keyword, Tweet
+from db.models import SessionLocal, Group, Keyword, Tweet, Summary
 from db_funcs import addGroup, addKeyword, deleteGroup, deleteKeyword, updateKeyword, cleanup_old_tweets, get_cached_summary
 from news_collector import read_tweets
 from system_prompt import SYSTEM_PROMPT
@@ -127,9 +127,8 @@ async def summary(
     await interaction.response.defer(thinking=True)
     duree_heures = heures.value
     db = SessionLocal()
-    group_id = 0
+    group_id = None
     keywords_list = []
-    cache_limit = datetime.now(UTC) - timedelta(minutes=10)
     time_limit = datetime.now(UTC) - timedelta(hours=duree_heures)
 
     try:
@@ -138,7 +137,6 @@ async def summary(
             group = db.query(Group).filter(Group.name == groupe).first()
             if not group:
                 await interaction.followup.send(f"Le groupe {groupe} n'existe pas.")
-                db.close()
                 return
 
             group_id = group.id
@@ -148,17 +146,15 @@ async def summary(
         cached_report = get_cached_summary(duree_heures,group_id)
 
         if cached_report:
-            db.close()
             header = f"**[{duree_heures}h]** - (Généré il y a {int((datetime.now(UTC) - cached_report.generated_at).seconds / 60)} min)_\n\n"
             await interaction.followup.send(header + cached_report.report_text)
             return
 
         # si pas de cache, fetch les tweets depuis la table SQL
-        tweets = db.query(Tweet).filter(Tweet.created_at >= time_limit).all()
+        tweets = db.query(Tweet).filter(Tweet.created_at >= time_limit).order_by(Tweet.created_at.desc()).all()
 
         if not tweets:
             await interaction.followup.send(f"Désolé, je n'ai aucun tweet en base pour les dernières {duree_heures}h.")
-            db.close()
             return
 
         # prompt système + variables
@@ -195,12 +191,32 @@ async def summary(
             ),
         )
 
-        # TODO sauvegarder le résumé reçu en cache
+        # sauvegarder le résumé reçu en cache
+        rapport = response.text
+        keywords_string = ", ".join(keywords_list) if keywords_list else "Global"
+
+        insert_rapport = Summary(
+            group_id=group_id,
+            time_range_hours=duree_heures,
+            generated_at=datetime.now(UTC),
+            keywords_snapshot=keywords_string,
+            report_text=rapport
+        )
+
+        try:
+            db.add(insert_rapport)
+            db.commit()
+        except Exception as e:
+            print(f"Erreur lors de la mise en cache : {e}")
+            db.rollback()
 
         #envoyer sur Discord
-        await interaction.followup.send(response.text)
+        header = f"**[Résumé {duree_heures}h]**\n"
+        await interaction.followup.send(header + rapport)
     except Exception as e:
         await interaction.followup.send(f"Error while creating the summary : {e}")
+    finally:
+        db.close()
 
 
 bot.run(TOKEN)

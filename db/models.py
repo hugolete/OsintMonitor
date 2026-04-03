@@ -36,11 +36,12 @@ class Group(Base):
 
 class Summary(Base):
     __tablename__ = 'summaries'
-    time_range_hours = Column(Integer, primary_key=True) # 1 seul résumé possible par tranche
-    generated_at = Column(DateTime, default=datetime.utcnow)
+    id = Column(Integer, primary_key=True, nullable=False)
+    group_id = Column(Integer, ForeignKey('groups.id'), nullable=True, index=True)
+    time_range_hours = Column(Integer,index=True)
+    generated_at = Column(DateTime, default=lambda: datetime.now(UTC))
     keywords_snapshot = Column(String) # stockage des derniers mots-clés utilisés pour le résumé
     report_text = Column(Text)
-    group_id = Column(Integer, ForeignKey('groups.id'), nullable=True)  # ForeignKey ajoutée
 
 
 # --- Configuration de la base de données ---
