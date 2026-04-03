@@ -5,11 +5,13 @@ from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 from google.genai import types, Client
-from db.models import SessionLocal, Group, Keyword, Tweet, Summary
+from db.models import Group, Keyword, Tweet, Summary, Base
 from db_funcs import addGroup, addKeyword, deleteGroup, deleteKeyword, updateKeyword, cleanup_old_tweets, get_cached_summary
 from news_collector import read_tweets
 from system_prompt import SYSTEM_PROMPT
 import asyncio
+from db.create_db import engine
+from db.db import SessionLocal
 
 
 load_dotenv()
@@ -21,12 +23,19 @@ intents.message_content = True # Required to read messages
 bot = commands.Bot(command_prefix='!', intents=intents)
 tree = bot.tree
 gemini_client = Client(api_key=os.getenv("GEMINI_API_KEY"))
+server_id = discord.Object(id=os.getenv("SERVER_ID"))
+
+print(f"--- DATABASE INITIALIZED AT: {engine.url} ---")
 
 
 @bot.event
 async def on_ready():
+    #await tree.sync(guild=server_id)
     await tree.sync()
+
     print(f'{bot.user} has connected to Discord!')
+    print(f"Base de données connectée sur : {engine.url}")
+
     asyncio.create_task(read_tweets())
 
     if not fetch_tweets_task.is_running():
@@ -163,7 +172,7 @@ async def summary(
         cached_report = get_cached_summary(duree_heures,group_id)
 
         if cached_report:
-            header = f"**[{duree_heures}h]** - (Généré il y a {int((datetime.now(UTC) - cached_report.generated_at).seconds / 60)} min)_\n\n"
+            header = f"**[{duree_heures}h]** - (Généré il y a {int((datetime.now(UTC) - cached_report.generated_at.replace(tzinfo=UTC)).seconds / 60)} min)_\n\n"
             await interaction.followup.send(header + cached_report.report_text)
             return
 
@@ -175,7 +184,8 @@ async def summary(
             return
 
         # prompt système + variables
-        tweets_ia = "\n".join([f"[{t.created_at}] [@{t.author}]: {t.text}" for t in tweets[:100]])
+        tweets_ia = "\n".join([f"[{t.created_at.replace(tzinfo=UTC)}] [@{t.author}]: {t.text}" for t in tweets[:100]])
+
         print(f"Analyse de {len(tweets)} tweets lancée...")
         contexte = f"Focus sur les mots-clés : {', '.join(keywords_list)}" if keywords_list else "Veille générale."
 
@@ -187,7 +197,7 @@ async def summary(
         prompt_final = f"{prompt}\n### TWEETS À ANALYSER :\n{tweets_ia}"
 
         # envoi a gemini
-        response = await gemini_client.models.generate_content(
+        response = await gemini_client.aio.models.generate_content(
             model="gemini-3.1-flash-lite-preview",
             contents=prompt_final,
             config=types.GenerateContentConfig(
@@ -228,10 +238,11 @@ async def summary(
             db.rollback()
 
         #envoyer sur Discord
-        header = f"**[Résumé {duree_heures}h]**\n"
+        header = f"# **[Résumé {duree_heures}h]**\n"
         await interaction.followup.send(header + rapport)
     except Exception as e:
         await interaction.followup.send(f"Error while creating the summary : {e}")
+        raise Exception(f"Erreur lors de la création du summary : {e}")
     finally:
         db.close()
 

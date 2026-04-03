@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, UTC
-from db.models import SessionLocal, Group, Keyword, Tweet, Summary
+from db.models import Group, Keyword, Tweet, Summary
+from db.db import SessionLocal
 
 
 def addGroup(name:str):

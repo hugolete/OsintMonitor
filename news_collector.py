@@ -31,7 +31,8 @@ from twikit import Client
 from dotenv import load_dotenv
 from datetime import datetime
 import json
-from db.models import Tweet, SessionLocal
+from db.models import Tweet
+from db.db import SessionLocal
 
 
 load_dotenv()

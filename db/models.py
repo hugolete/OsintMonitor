@@ -3,6 +3,7 @@ from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from datetime import datetime, UTC
+import os
 
 Base = declarative_base()
 
@@ -43,12 +44,3 @@ class Summary(Base):
     keywords_snapshot = Column(String) # stockage des derniers mots-clés utilisés pour le résumé
     report_text = Column(Text)
 
-
-# --- Configuration de la base de données ---
-DATABASE_URL = "sqlite:///osintMonitor.db"
-
-engine = create_engine(DATABASE_URL)
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-
-def init_db():
-    Base.metadata.create_all(bind=engine)
