@@ -4,7 +4,8 @@ import os
 from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
-from db.models import SessionLocal, Group, Keyword, Summary, Tweet
+from google.genai import types, Client
+from db.models import SessionLocal, Group, Keyword, Tweet
 from db_funcs import addGroup, addKeyword, deleteGroup, deleteKeyword, updateKeyword, cleanup_old_tweets, get_cached_summary
 from news_collector import read_tweets
 from system_prompt import SYSTEM_PROMPT
@@ -18,6 +19,7 @@ intents.message_content = True # Required to read messages
 
 bot = commands.Bot(command_prefix='!', intents=intents)
 tree = bot.tree
+gemini_client = Client(api_key=os.getenv("GEMINI_API_KEY"))
 
 
 @bot.event
@@ -125,7 +127,7 @@ async def summary(
     await interaction.response.defer(thinking=True)
     duree_heures = heures.value
     db = SessionLocal()
-    group_id = None
+    group_id = 0
     keywords_list = []
     cache_limit = datetime.now(UTC) - timedelta(minutes=10)
     time_limit = datetime.now(UTC) - timedelta(hours=duree_heures)
@@ -143,11 +145,7 @@ async def summary(
             keywords = db.query(Keyword).filter(Keyword.group_id == group_id, Keyword.is_active == True).all()
             keywords_list = [k.word for k in keywords]
 
-        cached_report = db.query(Summary).filter(
-            Summary.group_id == group_id,
-            Summary.time_range_hours == duree_heures,
-            Summary.generated_at >= cache_limit
-        ).first()
+        cached_report = get_cached_summary(duree_heures,group_id)
 
         if cached_report:
             db.close()
@@ -163,7 +161,7 @@ async def summary(
             db.close()
             return
 
-        # envoyer les tweets a Gemini + prompt système + variables si group_id et keywords_list sont pas vide
+        # prompt système + variables
         tweets_ia = "\n".join([f"[{t.created_at}] [@{t.author}]: {t.text}" for t in tweets[:100]])
         print(f"Analyse de {len(tweets)} tweets lancée...")
         contexte = f"Focus sur les mots-clés : {', '.join(keywords_list)}" if keywords_list else "Veille générale."
@@ -173,9 +171,34 @@ async def summary(
             contexte_specifique=contexte
         )
 
-        prompt_final = f"{prompt}\n\n### TWEETS À ANALYSER :\n{tweets_ia}"
+        prompt_final = f"{prompt}\n### TWEETS À ANALYSER :\n{tweets_ia}"
 
-        #TODO sauvegarder le résumé reçu en cache
+        # envoi a gemini
+        response = await gemini_client.models.generate_content(
+            model="gemini-3.1-flash-lite-preview",
+            contents=prompt_final,
+            config=types.GenerateContentConfig(
+                temperature=0,
+                top_p=0.95,
+                top_k=20,
+                max_output_tokens=2048,
+                safety_settings=[
+                    types.SafetySetting(
+                        category=types.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
+                        threshold=types.HarmBlockThreshold.BLOCK_NONE,
+                    ),
+                    types.SafetySetting(
+                        category=types.HarmCategory.HARM_CATEGORY_HARASSMENT,
+                        threshold=types.HarmBlockThreshold.BLOCK_NONE,
+                    ),
+                ]
+            ),
+        )
+
+        # TODO sauvegarder le résumé reçu en cache
+
+        #envoyer sur Discord
+        await interaction.followup.send(response.text)
     except Exception as e:
         await interaction.followup.send(f"Error while creating the summary : {e}")
 
