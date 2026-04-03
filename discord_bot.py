@@ -9,6 +9,7 @@ from db.models import SessionLocal, Group, Keyword, Tweet, Summary
 from db_funcs import addGroup, addKeyword, deleteGroup, deleteKeyword, updateKeyword, cleanup_old_tweets, get_cached_summary
 from news_collector import read_tweets
 from system_prompt import SYSTEM_PROMPT
+import asyncio
 
 
 load_dotenv()
@@ -26,6 +27,7 @@ gemini_client = Client(api_key=os.getenv("GEMINI_API_KEY"))
 async def on_ready():
     await tree.sync()
     print(f'{bot.user} has connected to Discord!')
+    asyncio.create_task(read_tweets())
 
     if not fetch_tweets_task.is_running():
         fetch_tweets_task.start()
