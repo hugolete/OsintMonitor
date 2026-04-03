@@ -111,6 +111,18 @@ async def edit_keyword(interaction: discord.Interaction, id:int,activity:bool=No
         await interaction.followup.send(f"Error while editing this keyword : {e}")
 
 
+@tree.command(name="scan-tweets",description="Scan for new tweets in the list")
+@app_commands.checks.has_permissions(administrator=True)
+async def scan_tweets(interaction:discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+
+    try:
+        await read_tweets()
+        await interaction.followup.send(f"List scanned!")
+    except Exception as e:
+        await interaction.followup.send(f"Error while scanning for new tweets : {e}")
+
+
 @bot.tree.command(name="summary", description="Generate a summary of recent events")
 @app_commands.describe(
     heures="Analysis period",
