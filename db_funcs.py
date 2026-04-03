@@ -23,12 +23,11 @@ def addGroup(name:str):
         db.close()
 
 
-def deleteGroup(id:int):
+def deleteGroup(name:str):
     db = SessionLocal()
 
     try:
-        group = db.query(Group).filter(Group.id==id).first()
-        name = group.name
+        group = db.query(Group).filter(Group.name==name).first()
         db.delete(group)
         db.commit()
 
