@@ -64,12 +64,12 @@ def addKeyword(name:str,group_name:str):
         db.close()
 
 
-def deleteKeyword(id:int):
+def deleteKeyword(name:str):
     db = SessionLocal()
 
     try:
-        keyword = db.query(Keyword).filter(Keyword.id == id).first()
-        name = keyword.name
+        keyword = db.query(Keyword).filter(Keyword.word == name).first()
+        name = keyword.word
         db.delete(keyword)
         db.commit()
 
