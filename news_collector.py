@@ -1,4 +1,5 @@
 # MONKEY PATCH: Remove this block when twikit is updated to fix ON_DEMAND_FILE_REGEX
+import random
 import re
 
 _tx_mod = __import__('twikit.x_client_transaction.transaction', fromlist=['ClientTransaction'])
@@ -64,6 +65,9 @@ async def read_tweets():
     load_cookies_from_json(client, "x_cookies.json")
     #count = 0
     db = SessionLocal()
+
+    delay = random.uniform(5.88, 13.57)
+    await asyncio.sleep(delay)
 
     try:
         list = await client.get_list(os.getenv('LIST_ID'))
