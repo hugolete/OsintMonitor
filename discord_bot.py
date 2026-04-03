@@ -30,6 +30,9 @@ async def on_ready():
     if not fetch_tweets_task.is_running():
         fetch_tweets_task.start()
 
+    if not maintenance_loop.is_running():
+        maintenance_loop.start()
+
 
 @tasks.loop(minutes=60)
 async def maintenance_loop():
