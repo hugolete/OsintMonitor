@@ -3,3 +3,4 @@
 /.idea
 x_cookies.json
 db/osintMonitor.db
+system_prompt.py

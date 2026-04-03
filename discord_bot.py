@@ -7,6 +7,8 @@ from dotenv import load_dotenv
 from db.models import SessionLocal, Group, Keyword, Summary, Tweet
 from db_funcs import addGroup, addKeyword, deleteGroup, deleteKeyword, updateKeyword, cleanup_old_tweets, get_cached_summary
 from news_collector import read_tweets
+from system_prompt import SYSTEM_PROMPT
+
 
 load_dotenv()
 TOKEN = os.getenv('DISCORD_BOT_TOKEN')
@@ -161,8 +163,21 @@ async def summary(
             db.close()
             return
 
-        #TODO envoyer les tweets a Gemini + prompt système + variables si group_id et keywords_list sont pas vide
+        # envoyer les tweets a Gemini + prompt système + variables si group_id et keywords_list sont pas vide
+        tweets_ia = "\n".join([f"[{t.created_at}] [@{t.author}]: {t.text}" for t in tweets[:100]])
+        print(f"Analyse de {len(tweets)} tweets lancée...")
+        contexte = f"Focus sur les mots-clés : {', '.join(keywords_list)}" if keywords_list else "Veille générale."
+
+        prompt = SYSTEM_PROMPT.format(
+            heures=duree_heures,
+            contexte_specifique=contexte
+        )
+
+        prompt_final = f"{prompt}\n\n### TWEETS À ANALYSER :\n{tweets_ia}"
+
         #TODO sauvegarder le résumé reçu en cache
+    except Exception as e:
+        await interaction.followup.send(f"Error while creating the summary : {e}")
 
 
 bot.run(TOKEN)
