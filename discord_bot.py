@@ -161,6 +161,7 @@ async def summary(
         #récupérer groupe & cache
         if groupe:
             group = db.query(Group).filter(Group.name == groupe).first()
+            print("Groupe trouvé : ",group.name)
             if not group:
                 await interaction.followup.send(f"Le groupe {groupe} n'existe pas.")
                 return
@@ -168,12 +169,23 @@ async def summary(
             group_id = group.id
             keywords = db.query(Keyword).filter(Keyword.group_id == group_id, Keyword.is_active == True).all()
             keywords_list = [k.word for k in keywords]
+            print("Liste keywords :", keywords_list)
 
         cached_report = get_cached_summary(duree_heures,group_id)
 
         if cached_report:
-            header = f"**[{duree_heures}h]** - (Généré il y a {int((datetime.now(UTC) - cached_report.generated_at.replace(tzinfo=UTC)).seconds / 60)} min)_\n\n"
-            await interaction.followup.send(header + cached_report.report_text)
+            header = f"**[{duree_heures}h]** - (Généré il y a {int((datetime.now(UTC) - cached_report.generated_at.replace(tzinfo=UTC)).total_seconds() / 60)} min)_\n\n"
+            #await interaction.followup.send(header + cached_report.report_text)
+            rapport = cached_report.report_text
+            await interaction.followup.send(header)
+
+            if len(rapport) > 2000:
+                # On coupe en deux si vraiment ça dépasse (sécurité ultime)
+                await interaction.channel.send(rapport[:1990])
+                await interaction.channel.send(f"... (suite)\n{rapport[1990:]}")
+            else:
+                await interaction.channel.send(rapport)
+
             return
 
         # si pas de cache, fetch les tweets depuis la table SQL
@@ -188,6 +200,7 @@ async def summary(
 
         print(f"Analyse de {len(tweets)} tweets lancée...")
         contexte = f"Focus sur les mots-clés : {', '.join(keywords_list)}" if keywords_list else "Veille générale."
+        print("Contexte : ",contexte)
 
         prompt = SYSTEM_PROMPT.format(
             heures=duree_heures,
@@ -195,6 +208,7 @@ async def summary(
         )
 
         prompt_final = f"{prompt}\n### TWEETS À ANALYSER :\n{tweets_ia}"
+        #print("Prompt final : ",prompt_final)
 
         # envoi a gemini
         response = await gemini_client.aio.models.generate_content(
@@ -239,12 +253,22 @@ async def summary(
 
         #envoyer sur Discord
         header = f"# **[Résumé {duree_heures}h]**\n"
-        await interaction.followup.send(header + rapport)
+        await interaction.followup.send(header)
+
+        if len(rapport) > 2000:
+            # On coupe en deux si vraiment ça dépasse (sécurité ultime)
+            await interaction.channel.send(rapport[:1990])
+            await interaction.channel.send(f"... (suite)\n{rapport[1990:]}")
+        else:
+            await interaction.channel.send(rapport)
     except Exception as e:
         await interaction.followup.send(f"Error while creating the summary : {e}")
         raise Exception(f"Erreur lors de la création du summary : {e}")
     finally:
         db.close()
+
+
+#TODO commande pour clear les summaries
 
 
 bot.run(TOKEN)
