@@ -133,5 +133,24 @@ def get_cached_summary(hours: int,group_id: int=0):
         ).first()
 
         return cached # Retourne l'objet ou None
+    except Exception as e:
+        print(f"--- Erreur lors de la récup du cache summary : {e} ---")
     finally:
         db.close()
+
+
+def delete_all_summaries():
+    db = SessionLocal()
+
+    try:
+        summaries = db.query(Summary).all()
+
+        for summary in summaries:
+            db.delete(summary)
+            db.commit()
+    except Exception as e:
+        db.rollback()
+        raise ValueError(f"--- Erreur lors du nettoyage des summaries : {e} ---")
+    finally:
+        db.close()
+

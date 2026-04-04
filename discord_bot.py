@@ -6,7 +6,7 @@ from discord.ext import commands, tasks
 from dotenv import load_dotenv
 from google.genai import types, Client
 from db.models import Group, Keyword, Tweet, Summary, Base
-from db_funcs import addGroup, addKeyword, deleteGroup, deleteKeyword, updateKeyword, cleanup_old_tweets, get_cached_summary
+from db_funcs import addGroup, addKeyword, deleteGroup, deleteKeyword, updateKeyword, cleanup_old_tweets, get_cached_summary, delete_all_summaries
 from news_collector import read_tweets
 from system_prompt import SYSTEM_PROMPT
 import asyncio
@@ -263,12 +263,21 @@ async def summary(
             await interaction.channel.send(rapport)
     except Exception as e:
         await interaction.followup.send(f"Error while creating the summary : {e}")
-        raise Exception(f"Erreur lors de la création du summary : {e}")
+        print(f"Erreur lors de la création du summary : {e}")
     finally:
         db.close()
 
 
-#TODO commande pour clear les summaries
+@tree.command(name="clear-summaries",description="Clear summaries from the table")
+@app_commands.checks.has_permissions(administrator=True)
+async def clear_summaries(interaction:discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+
+    try:
+        delete_all_summaries()
+        await interaction.followup.send(f"Summaries cleared !")
+    except Exception as e:
+        await interaction.followup.send(f"Error while clearing summaries : {e}")
 
 
 bot.run(TOKEN)
