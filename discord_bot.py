@@ -8,7 +8,7 @@ from google.genai import types, Client
 from db.models import Group, Keyword, Tweet, Summary, Base
 from db_funcs import addGroup, addKeyword, deleteGroup, deleteKeyword, updateKeyword, cleanup_old_tweets, get_cached_summary, delete_all_summaries
 from news_collector import read_tweets
-from system_prompt import SYSTEM_PROMPT
+from system_prompt import SYSTEM_PROMPT, QUESTION_PROMPT
 import asyncio
 from db.create_db import engine
 from db.db import SessionLocal
@@ -132,6 +132,86 @@ async def scan_tweets(interaction:discord.Interaction):
         await interaction.followup.send(f"Error while scanning for new tweets : {e}")
 
 
+@tree.command(name="question",description="Ask a question to Gemini about the recent events")
+@app_commands.describe(
+    heures="Analysis period",
+)
+@app_commands.choices(heures=[
+    app_commands.Choice(name="1 hour", value=1),
+    app_commands.Choice(name="2 hours", value=2),
+    app_commands.Choice(name="3 hours", value=3),
+    app_commands.Choice(name="6 hours", value=6),
+    app_commands.Choice(name="12 hours", value=12),
+    app_commands.Choice(name="24 hours", value=24),
+])
+async def ask_question(interaction: discord.Interaction, heures: app_commands.Choice[int], question:str=None):
+    await interaction.response.defer(thinking=True)
+    duree_heures = heures.value
+    db = SessionLocal()
+    time_limit = datetime.now(UTC) - timedelta(hours=duree_heures)
+
+    try:
+        # Fetch tweets
+        tweets = db.query(Tweet).filter(Tweet.created_at >= time_limit).order_by(Tweet.created_at.desc()).all()
+
+        if not tweets:
+            await interaction.followup.send(f"Désolé, je n'ai aucun tweet en base pour les dernières {duree_heures}h.")
+            return
+
+        # prompt système + variables
+        tweets_ia = "\n".join(
+            [f"[{t.created_at.replace(tzinfo=UTC)}] [@{t.author}]: {t.text}" for t in tweets[:100]])
+
+        print(f"Analyse de {len(tweets)} tweets lancée pour répondre a la question de l'utilisateur...")
+        print("Question : ", question)
+
+        prompt = QUESTION_PROMPT.format(
+            heures=duree_heures,
+            question=question
+        )
+
+        prompt_final = f"{prompt}\n### TWEETS À ANALYSER :\n{tweets_ia}"
+
+        response = await gemini_client.aio.models.generate_content(
+            model="gemini-3.1-flash-lite",
+            contents=prompt_final,
+            config=types.GenerateContentConfig(
+                temperature=0,
+                top_p=0.95,
+                top_k=20,
+                max_output_tokens=2048,
+                safety_settings=[
+                    types.SafetySetting(
+                        category=types.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
+                        threshold=types.HarmBlockThreshold.BLOCK_NONE,
+                    ),
+                    types.SafetySetting(
+                        category=types.HarmCategory.HARM_CATEGORY_HARASSMENT,
+                        threshold=types.HarmBlockThreshold.BLOCK_NONE,
+                    ),
+                ]
+            ),
+        )
+
+        reponse = response.text
+
+        # envoyer sur Discord
+        header = f"# **[Réponse à la question: {duree_heures}h]**\n"
+        await interaction.followup.send(header)
+
+        if len(reponse) > 2000:
+            # On coupe en deux si vraiment ça dépasse (sécurité ultime)
+            await interaction.channel.send(reponse[:1990])
+            await interaction.channel.send(f"... (suite)\n{reponse[1990:]}")
+        else:
+            await interaction.channel.send(reponse)
+    except Exception as e:
+        await interaction.followup.send(f"Error while creating the summary : {e}")
+        print(f"Erreur lors de la création du summary : {e}")
+    finally:
+        db.close()
+
+
 @bot.tree.command(name="summary", description="Generate a summary of recent events")
 @app_commands.describe(
     heures="Analysis period",
@@ -212,7 +292,7 @@ async def summary(
 
         # envoi a gemini
         response = await gemini_client.aio.models.generate_content(
-            model="gemini-3.1-flash-lite-preview",
+            model="gemini-3.1-flash-lite",
             contents=prompt_final,
             config=types.GenerateContentConfig(
                 temperature=0,

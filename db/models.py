@@ -1,9 +1,7 @@
 from sqlalchemy import Column, String, DateTime, Text, Integer, Boolean, ForeignKey
 from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 from datetime import datetime, UTC
-import os
+
 
 Base = declarative_base()
 
@@ -43,4 +41,3 @@ class Summary(Base):
     generated_at = Column(DateTime, default=lambda: datetime.now(UTC))
     keywords_snapshot = Column(String) # stockage des derniers mots-clés utilisés pour le résumé
     report_text = Column(Text)
-
