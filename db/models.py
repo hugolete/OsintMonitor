@@ -11,7 +11,10 @@ class Tweet(Base):
     # On utilise l'ID de Twitter comme String pour éviter les problèmes d'entiers géants
     id = Column(String, primary_key=True, nullable=False)
     author = Column(String(100), nullable=False)
-    created_at = Column(DateTime, default=datetime.now(UTC))
+    # Date de publication sur X (pas la date d'enregistrement en base)
+    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
+    # Date d'enregistrement en base : sert à savoir quels tweets sont "nouveaux" pour une conversation
+    inserted_at = Column(DateTime, default=lambda: datetime.now(UTC), index=True)
     text = Column(Text, nullable=False)
 
     def __repr__(self):

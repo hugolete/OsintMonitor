@@ -8,13 +8,16 @@ from google.genai import Client
 from db.models import Group, Keyword, Tweet, Summary, Base
 from db_funcs import addGroup, addKeyword, deleteGroup, deleteKeyword, updateKeyword, cleanup_old_tweets, get_cached_summary, delete_all_summaries
 from news_collector import read_tweets
-from system_prompt import SYSTEM_PROMPT, QUESTION_PROMPT
+from system_prompt import SYSTEM_PROMPT, QUESTION_PROMPT, FOLLOWUP_RULES
 from gemini_utils import (MODEL, MAX_OUTPUT_BY_HOURS, MAX_CHARS_BY_HOURS, build_tweet_context, tweets_header,
                           make_config, parse_response, empty_answer_message, log_token_usage,
                           gemini_error_message, send_long)
+from question_chats import (ChatSession, active_chats, expired_threads, end_session, cleanup_sessions,
+                            fetch_update, sync_point, SESSION_TOKEN_BUDGET, FOLLOWUP_MAX_OUTPUT_TOKENS, CHAT_TTL)
 import asyncio
 from db.create_db import engine
 from db.db import SessionLocal
+from db.migrations import ensure_inserted_at_column
 
 
 load_dotenv()
@@ -29,6 +32,7 @@ gemini_client = Client(api_key=os.getenv("GEMINI_API_KEY"))
 server_id = discord.Object(id=os.getenv("SERVER_ID"))
 
 print(f"--- DATABASE INITIALIZED AT: {engine.url} ---")
+ensure_inserted_at_column(engine)
 
 
 @bot.event
@@ -55,6 +59,10 @@ async def maintenance_loop():
         print("Old tweets cleared")
     except Exception as e:
         print("Error while clearing old tweets",e)
+
+    ended = cleanup_sessions()
+    if ended:
+        print(f"{ended} conversation(s) /question inactive(s) terminée(s)")
 
 
 @tasks.loop(minutes=10)
@@ -147,11 +155,14 @@ async def scan_tweets(interaction:discord.Interaction):
     app_commands.Choice(name="12 hours", value=12),
     app_commands.Choice(name="24 hours", value=24),
 ])
-async def ask_question(interaction: discord.Interaction, heures: app_commands.Choice[int], question:str=None):
+async def ask_question(interaction: discord.Interaction, heures: app_commands.Choice[int], question:str):
     await interaction.response.defer(thinking=True)
     duree_heures = heures.value
     db = SessionLocal()
     time_limit = datetime.now(UTC) - timedelta(hours=duree_heures)
+    # Pris AVANT la requête : un tweet enregistré pendant l'appel à Gemini sera repris dans la
+    # première mise à jour de la conversation au lieu d'être perdu.
+    last_sync = sync_point()
 
     try:
         # Fetch tweets
@@ -175,11 +186,12 @@ async def ask_question(interaction: discord.Interaction, heures: app_commands.Ch
 
         prompt_final = f"{prompt}\n{tweets_header(kept, total)}\n{tweets_ia}"
 
-        response = await gemini_client.aio.models.generate_content(
+        # Une conversation (chat) plutôt qu'un appel isolé : l'historique est gardé pour les questions de suivi
+        chat = gemini_client.aio.chats.create(
             model=MODEL,
-            contents=prompt_final,
-            config=make_config(MAX_OUTPUT_BY_HOURS[duree_heures]),
+            config=make_config(MAX_OUTPUT_BY_HOURS[duree_heures], system_instruction=FOLLOWUP_RULES),
         )
+        response = await chat.send_message(prompt_final)
         log_token_usage(prompt_final, response)
 
         answer = parse_response(response)
@@ -189,8 +201,37 @@ async def ask_question(interaction: discord.Interaction, heures: app_commands.Ch
 
         # envoyer sur Discord, dans un thread
         header = f"# **[Réponse à la question: {duree_heures}h]**\n"
-        await interaction.followup.send(header)
-        await send_long(interaction.channel, answer.text)
+        header_msg = await interaction.followup.send(header, wait=True)
+
+        thread = None
+        # Impossible de créer un thread dans un thread, un forum ou un MP : on répond alors comme avant
+        if isinstance(interaction.channel, discord.TextChannel):
+            try:
+                thread = await header_msg.create_thread(
+                    name=f"❓ {' '.join(question.split())}"[:100],
+                    auto_archive_duration=60,
+                )
+            except (discord.Forbidden, discord.HTTPException) as e:
+                print(f"Création du thread impossible (permission 'Create Public Threads' ?) : {e}")
+
+        if thread is None:
+            await send_long(interaction.channel, answer.text)
+            return
+
+        usage = response.usage_metadata
+        active_chats[thread.id] = ChatSession(
+            chat=chat,
+            owner_id=interaction.user.id,
+            last_sync=last_sync,
+            prompt_tokens=usage.prompt_token_count if usage and usage.prompt_token_count else 0,
+        )
+        await send_long(thread, answer.text)
+        await thread.send(
+            f"💬 Seul·e {interaction.user.mention} peut poser des questions de suivi ici. "
+            f"Les nouveaux tweets sont intégrés à chaque message "
+            f"(données initiales jusqu'à {datetime.now(UTC):%H:%M} UTC). "
+            f"La conversation se termine après {int(CHAT_TTL.total_seconds() // 3600)}h d'inactivité."
+        )
     except Exception as e:
         await interaction.followup.send(gemini_error_message(e, "answering the question"))
         print(f"Erreur lors de la réponse à la question : {e}")
@@ -324,6 +365,74 @@ async def clear_summaries(interaction:discord.Interaction):
         await interaction.followup.send(f"Summaries cleared !")
     except Exception as e:
         await interaction.followup.send(f"Error while clearing summaries : {e}")
+
+
+@bot.listen("on_message")  # listen(), pas @bot.event : event remplacerait le handler par défaut et casserait les commandes "!"
+async def on_question_followup(message: discord.Message):
+    """Questions de suivi posées dans un thread créé par /question."""
+    if message.author.bot:
+        return
+
+    thread_id = message.channel.id
+    session = active_chats.get(thread_id)
+
+    if session is None:
+        if thread_id in expired_threads:
+            expired_threads.discard(thread_id)  # on ne prévient qu'une fois
+            if not message.content.startswith(("!", "/")):
+                await message.reply("Session expirée : relance /question pour une nouvelle analyse.")
+        return
+
+    # Seul l'auteur de /question peut continuer la conversation (les autres sont ignorés sans bruit)
+    if message.author.id != session.owner_id:
+        return
+
+    question = message.content.strip()
+    if not question or question.startswith(("!", "/")):
+        return
+
+    # Un seul appel Gemini à la fois par conversation : deux messages rapprochés se suivent
+    async with session.lock:
+        # La session a pu se terminer pendant l'attente du verrou
+        if active_chats.get(thread_id) is not session:
+            return
+
+        try:
+            async with message.channel.typing():
+                update_block, n_new = fetch_update(session)
+                payload = f"{update_block}\n### QUESTION DE SUIVI :\n{question}" if n_new else question
+
+                response = await session.chat.send_message(
+                    payload,
+                    config=make_config(FOLLOWUP_MAX_OUTPUT_TOKENS, system_instruction=FOLLOWUP_RULES),
+                )
+            log_token_usage(payload, response)
+
+            answer = parse_response(response)
+            if not answer.ok:
+                # Réponse vide : le tour n'est pas gardé dans l'historique, donc la mise à jour
+                # sera renvoyée au prochain message (last_sync n'avance pas).
+                await message.reply(empty_answer_message(answer))
+                return
+
+            # Succès seulement : la mise à jour est maintenant dans l'historique de Gemini
+            session.last_sync = session.pending_sync
+            session.sent_ids = session.pending_ids
+            session.last_used = datetime.now(UTC)
+            usage = response.usage_metadata
+            session.prompt_tokens = usage.prompt_token_count if usage and usage.prompt_token_count else 0
+
+            if n_new:
+                await message.channel.send(f"🔄 *{n_new} nouveaux tweets intégrés à l'analyse.*")
+            await send_long(message.channel, answer.text)
+
+            if session.prompt_tokens > SESSION_TOKEN_BUDGET:
+                end_session(thread_id)
+                expired_threads.discard(thread_id)  # on vient de prévenir, pas besoin de le refaire
+                await message.channel.send("📦 Contexte trop long : relance /question pour continuer.")
+        except Exception as e:
+            print(f"Erreur lors d'une question de suivi : {e}")
+            await message.reply(gemini_error_message(e, "answering the follow-up question"))
 
 
 bot.run(TOKEN)
