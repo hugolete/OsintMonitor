@@ -4,11 +4,14 @@ import os
 from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
-from google.genai import types, Client
+from google.genai import Client
 from db.models import Group, Keyword, Tweet, Summary, Base
 from db_funcs import addGroup, addKeyword, deleteGroup, deleteKeyword, updateKeyword, cleanup_old_tweets, get_cached_summary, delete_all_summaries
 from news_collector import read_tweets
 from system_prompt import SYSTEM_PROMPT, QUESTION_PROMPT
+from gemini_utils import (MODEL, MAX_OUTPUT_BY_HOURS, MAX_CHARS_BY_HOURS, build_tweet_context, tweets_header,
+                          make_config, parse_response, empty_answer_message, log_token_usage,
+                          gemini_error_message, send_long)
 import asyncio
 from db.create_db import engine
 from db.db import SessionLocal
@@ -159,55 +162,38 @@ async def ask_question(interaction: discord.Interaction, heures: app_commands.Ch
             return
 
         # prompt système + variables
-        tweets_ia = "\n".join(
-            [f"[{t.created_at.replace(tzinfo=UTC)}] [@{t.author}]: {t.text}" for t in tweets[:100]])
+        tweets_ia, kept, total = build_tweet_context(tweets)
 
-        print(f"Analyse de {len(tweets)} tweets lancée pour répondre a la question de l'utilisateur...")
+        print(f"Analyse de {kept}/{total} tweets ({len(tweets)} en base) lancée pour répondre a la question de l'utilisateur...")
         print("Question : ", question)
 
         prompt = QUESTION_PROMPT.format(
             heures=duree_heures,
-            question=question
+            question=question,
+            limite_caracteres=MAX_CHARS_BY_HOURS[duree_heures]
         )
 
-        prompt_final = f"{prompt}\n### TWEETS À ANALYSER :\n{tweets_ia}"
+        prompt_final = f"{prompt}\n{tweets_header(kept, total)}\n{tweets_ia}"
 
         response = await gemini_client.aio.models.generate_content(
-            model="gemini-3.1-flash-lite",
+            model=MODEL,
             contents=prompt_final,
-            config=types.GenerateContentConfig(
-                temperature=0,
-                top_p=0.95,
-                top_k=20,
-                max_output_tokens=2048,
-                safety_settings=[
-                    types.SafetySetting(
-                        category=types.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
-                        threshold=types.HarmBlockThreshold.BLOCK_NONE,
-                    ),
-                    types.SafetySetting(
-                        category=types.HarmCategory.HARM_CATEGORY_HARASSMENT,
-                        threshold=types.HarmBlockThreshold.BLOCK_NONE,
-                    ),
-                ]
-            ),
+            config=make_config(MAX_OUTPUT_BY_HOURS[duree_heures]),
         )
+        log_token_usage(prompt_final, response)
 
-        reponse = response.text
+        answer = parse_response(response)
+        if not answer.ok:
+            await interaction.followup.send(empty_answer_message(answer))
+            return
 
-        # envoyer sur Discord
+        # envoyer sur Discord, dans un thread
         header = f"# **[Réponse à la question: {duree_heures}h]**\n"
         await interaction.followup.send(header)
-
-        if len(reponse) > 2000:
-            # On coupe en deux si vraiment ça dépasse (sécurité ultime)
-            await interaction.channel.send(reponse[:1990])
-            await interaction.channel.send(f"... (suite)\n{reponse[1990:]}")
-        else:
-            await interaction.channel.send(reponse)
+        await send_long(interaction.channel, answer.text)
     except Exception as e:
-        await interaction.followup.send(f"Error while creating the summary : {e}")
-        print(f"Erreur lors de la création du summary : {e}")
+        await interaction.followup.send(gemini_error_message(e, "answering the question"))
+        print(f"Erreur lors de la réponse à la question : {e}")
     finally:
         db.close()
 
@@ -258,13 +244,7 @@ async def summary(
             #await interaction.followup.send(header + cached_report.report_text)
             rapport = cached_report.report_text
             await interaction.followup.send(header)
-
-            if len(rapport) > 2000:
-                # On coupe en deux si vraiment ça dépasse (sécurité ultime)
-                await interaction.channel.send(rapport[:1990])
-                await interaction.channel.send(f"... (suite)\n{rapport[1990:]}")
-            else:
-                await interaction.channel.send(rapport)
+            await send_long(interaction.channel, rapport)
 
             return
 
@@ -276,44 +256,36 @@ async def summary(
             return
 
         # prompt système + variables
-        tweets_ia = "\n".join([f"[{t.created_at.replace(tzinfo=UTC)}] [@{t.author}]: {t.text}" for t in tweets[:100]])
+        tweets_ia, kept, total = build_tweet_context(tweets)
 
-        print(f"Analyse de {len(tweets)} tweets lancée...")
+        print(f"Analyse de {kept}/{total} tweets ({len(tweets)} en base) lancée...")
         contexte = f"Focus sur les mots-clés : {', '.join(keywords_list)}" if keywords_list else "Veille générale."
         print("Contexte : ",contexte)
 
         prompt = SYSTEM_PROMPT.format(
             heures=duree_heures,
-            contexte_specifique=contexte
+            contexte_specifique=contexte,
+            limite_caracteres=MAX_CHARS_BY_HOURS[duree_heures]
         )
 
-        prompt_final = f"{prompt}\n### TWEETS À ANALYSER :\n{tweets_ia}"
-        #print("Prompt final : ",prompt_final)
+        prompt_final = f"{prompt}\n{tweets_header(kept, total)}\n{tweets_ia}"
 
         # envoi a gemini
         response = await gemini_client.aio.models.generate_content(
-            model="gemini-3.1-flash-lite",
+            model=MODEL,
             contents=prompt_final,
-            config=types.GenerateContentConfig(
-                temperature=0,
-                top_p=0.95,
-                top_k=20,
-                max_output_tokens=2048,
-                safety_settings=[
-                    types.SafetySetting(
-                        category=types.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
-                        threshold=types.HarmBlockThreshold.BLOCK_NONE,
-                    ),
-                    types.SafetySetting(
-                        category=types.HarmCategory.HARM_CATEGORY_HARASSMENT,
-                        threshold=types.HarmBlockThreshold.BLOCK_NONE,
-                    ),
-                ]
-            ),
+            config=make_config(MAX_OUTPUT_BY_HOURS[duree_heures]),
         )
+        log_token_usage(prompt_final, response)
+
+        answer = parse_response(response)
+        if not answer.ok:
+            # réponse vide/bloquée : on n'écrit rien dans le cache
+            await interaction.followup.send(empty_answer_message(answer))
+            return
 
         # sauvegarder le résumé reçu en cache
-        rapport = response.text
+        rapport = answer.text
         keywords_string = ", ".join(keywords_list) if keywords_list else "Global"
 
         insert_rapport = Summary(
@@ -334,15 +306,9 @@ async def summary(
         #envoyer sur Discord
         header = f"# **[Résumé {duree_heures}h]**\n"
         await interaction.followup.send(header)
-
-        if len(rapport) > 2000:
-            # On coupe en deux si vraiment ça dépasse (sécurité ultime)
-            await interaction.channel.send(rapport[:1990])
-            await interaction.channel.send(f"... (suite)\n{rapport[1990:]}")
-        else:
-            await interaction.channel.send(rapport)
+        await send_long(interaction.channel, rapport)
     except Exception as e:
-        await interaction.followup.send(f"Error while creating the summary : {e}")
+        await interaction.followup.send(gemini_error_message(e, "creating the summary"))
         print(f"Erreur lors de la création du summary : {e}")
     finally:
         db.close()
