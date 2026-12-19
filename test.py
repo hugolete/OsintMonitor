@@ -1,6 +1,3 @@
-# Monkey patches for twikit (X web client changes) - see twikit_patches.py
-import twikit_patches  # noqa: F401
-
 import asyncio
 import json
 import os

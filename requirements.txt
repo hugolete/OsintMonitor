@@ -3,6 +3,6 @@ pydantic
 SQLAlchemy~=2.0.48
 pychrome~=0.2.4
 asyncio~=4.0.0
-twikit~=2.3.3
+twikit @ git+https://github.com/hugolete/twikit.git@6890fac32b2f27d3cb26a3b399f4e15b47bb759b
 python-dotenv~=1.2.2
 discord.py~=2.7.1
