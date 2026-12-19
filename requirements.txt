@@ -1,3 +1,5 @@
+folium
+pydantic
 SQLAlchemy~=2.0.48
 pychrome~=0.2.4
 asyncio~=4.0.0

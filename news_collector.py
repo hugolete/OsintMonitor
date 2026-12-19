@@ -1,98 +1,5 @@
-import twikit.x_client_transaction.transaction as transaction_mod
-
-# On définit la version patchée de la méthode
-original_generate = transaction_mod.ClientTransaction.generate_transaction_id
-
-def patched_generate_transaction_id(self, method, path, response=None, key=None):
-    # On force la présence de l'attribut 'key' s'il manque à l'appel
-    if not hasattr(self, 'key'):
-        self.key = None 
-    
-    # On appelle la logique originale (qui ne plantera plus sur l'AttributeError)
-    return original_generate(self, method, path, response=response, key=key)
-
-# On injecte le patch dans la classe originale
-transaction_mod.ClientTransaction.generate_transaction_id = patched_generate_transaction_id
-
-print("Monkey patch applique : ClientTransaction.key")
-
-# MONKEY PATCH: Remove this block when twikit is updated to fix ON_DEMAND_FILE_REGEX
-import random
-import re
-
-_tx_mod = __import__('twikit.x_client_transaction.transaction', fromlist=['ClientTransaction'])
-_tx_mod.ON_DEMAND_FILE_REGEX = re.compile(
-    r""",(\d+):["']ondemand\.s["']""", flags=(re.VERBOSE | re.MULTILINE))
-_tx_mod.ON_DEMAND_HASH_PATTERN = r',{}:"([0-9a-f]+)"'
-
-async def _patched_get_indices(self, home_page_response, session, headers):
-    key_byte_indices = []
-    response = self.validate_response(home_page_response) or self.home_page_response
-    on_demand_file_index = _tx_mod.ON_DEMAND_FILE_REGEX.search(str(response)).group(1)
-    regex = re.compile(_tx_mod.ON_DEMAND_HASH_PATTERN.format(on_demand_file_index))
-    filename = regex.search(str(response)).group(1)
-    on_demand_file_url = f"https://abs.twimg.com/responsive-web/client-web/ondemand.s.{filename}a.js"
-    on_demand_file_response = await session.request(method="GET", url=on_demand_file_url, headers=headers)
-    key_byte_indices_match = _tx_mod.INDICES_REGEX.finditer(str(on_demand_file_response.text))
-    for item in key_byte_indices_match:
-        key_byte_indices.append(item.group(2))
-    if not key_byte_indices:
-        raise Exception("Couldn't get KEY_BYTE indices")
-    key_byte_indices = list(map(int, key_byte_indices))
-    return key_byte_indices[0], key_byte_indices[1:]
-
-_tx_mod.ClientTransaction.get_indices = _patched_get_indices
-# ===================== END MONKEY PATCH
-# MONKEY PATCH USER
-from twikit.user import User
-
-_original_init = User.__init__
-
-def _patched_init(self, client, data):
-    legacy = data.get('legacy', {})
-
-    self._client = client
-    self.id = data.get('rest_id')
-    self.created_at = legacy.get('created_at')
-    self.name = legacy.get('name')
-    self.screen_name = legacy.get('screen_name')
-    self.profile_image_url = legacy.get('profile_image_url_https')
-    self.profile_banner_url = legacy.get('profile_banner_url')
-    self.url = legacy.get('url')
-    self.location = legacy.get('location')
-    self.description = legacy.get('description')
-
-    try:
-        self.description_urls = legacy.get('entities', {}).get('description', {}).get('urls', [])
-    except:
-        self.description_urls = []
-
-    self.urls = legacy.get('entities', {}).get('url', {}).get('urls')
-    self.pinned_tweet_ids = legacy.get('pinned_tweet_ids_str', [])
-
-    self.is_blue_verified = data.get('is_blue_verified')
-    self.verified = legacy.get('verified')
-    self.possibly_sensitive = legacy.get('possibly_sensitive')
-    self.can_dm = legacy.get('can_dm')
-    self.can_media_tag = legacy.get('can_media_tag')
-    self.want_retweets = legacy.get('want_retweets')
-    self.default_profile = legacy.get('default_profile')
-    self.default_profile_image = legacy.get('default_profile_image')
-    self.has_custom_timelines = legacy.get('has_custom_timelines')
-    self.followers_count = legacy.get('followers_count')
-    self.fast_followers_count = legacy.get('fast_followers_count')
-    self.normal_followers_count = legacy.get('normal_followers_count')
-    self.following_count = legacy.get('friends_count')
-    self.favourites_count = legacy.get('favourites_count')
-    self.listed_count = legacy.get('listed_count')
-    self.media_count = legacy.get('media_count')
-    self.statuses_count = legacy.get('statuses_count')
-    self.is_translator = legacy.get('is_translator')
-    self.translator_type = legacy.get('translator_type')
-    self.withheld_in_countries = legacy.get('withheld_in_countries', [])
-    self.protected = legacy.get('protected', False)
-
-User.__init__ = _patched_init
+# Monkey patches for twikit (X web client changes) - see twikit_patches.py
+import twikit_patches  # noqa: F401
 
 import asyncio
 import os
@@ -102,6 +9,7 @@ from datetime import datetime
 import json
 from db.models import Tweet
 from db.db import SessionLocal
+import random
 
 
 load_dotenv()

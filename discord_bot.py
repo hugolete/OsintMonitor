@@ -212,7 +212,7 @@ async def ask_question(interaction: discord.Interaction, heures: app_commands.Ch
         db.close()
 
 
-@bot.tree.command(name="summary", description="Generate a summary of recent events")
+@tree.command(name="summary", description="Generate a summary of recent events")
 @app_commands.describe(
     heures="Analysis period",
     groupe="Specific group to generate a summary for"
