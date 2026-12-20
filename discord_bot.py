@@ -11,7 +11,7 @@ from news_collector import read_tweets
 from system_prompt import SYSTEM_PROMPT, QUESTION_PROMPT, FOLLOWUP_RULES
 from gemini_utils import (MODEL, MAX_OUTPUT_BY_HOURS, MAX_CHARS_BY_HOURS, build_tweet_context, tweets_header,
                           make_config, parse_response, empty_answer_message, log_token_usage,
-                          gemini_error_message, send_long, estimate_tokens)
+                          gemini_error_message, send_long, split_message, estimate_tokens)
 from question_chats import (ChatSession, active_chats, expired_threads, end_session, cleanup_sessions,
                             fetch_update, sync_point, SESSION_TOKEN_BUDGET, FOLLOWUP_MAX_OUTPUT_TOKENS, CHAT_TTL)
 import asyncio
@@ -208,7 +208,10 @@ async def ask_question(interaction: discord.Interaction, heures: app_commands.Ch
         # Impossible de créer un thread dans un thread, un forum ou un MP : on répond alors comme avant
         if isinstance(interaction.channel, discord.TextChannel):
             try:
-                thread = await header_msg.create_thread(
+                # Pas header_msg.create_thread : le webhook de followup est "partiel", donc le message
+                # renvoyé n'a jamais de .guild (ValueError). On passe par le salon, qui a son serveur.
+                partial = interaction.channel.get_partial_message(header_msg.id)
+                thread = await partial.create_thread(
                     name=f"❓ {' '.join(question.split())}"[:100],
                     auto_archive_duration=60,
                 )
@@ -225,7 +228,9 @@ async def ask_question(interaction: discord.Interaction, heures: app_commands.Ch
                 thread = None
 
         if thread is None:
-            await send_long(interaction.channel, answer.text)
+            # Via le followup de l'interaction : marche même si le bot ne "voit" pas le salon
+            for chunk in split_message(answer.text):
+                await interaction.followup.send(chunk)
             return
 
         # Session enregistrée seulement une fois la réponse bien postée dans le thread
