@@ -11,7 +11,7 @@ from news_collector import read_tweets
 from system_prompt import SYSTEM_PROMPT, QUESTION_PROMPT, FOLLOWUP_RULES
 from gemini_utils import (MODEL, MAX_OUTPUT_BY_HOURS, MAX_CHARS_BY_HOURS, build_tweet_context, tweets_header,
                           make_config, parse_response, empty_answer_message, log_token_usage,
-                          gemini_error_message, send_long)
+                          gemini_error_message, send_long, estimate_tokens)
 from question_chats import (ChatSession, active_chats, expired_threads, end_session, cleanup_sessions,
                             fetch_update, sync_point, SESSION_TOKEN_BUDGET, FOLLOWUP_MAX_OUTPUT_TOKENS, CHAT_TTL)
 import asyncio
@@ -192,7 +192,8 @@ async def ask_question(interaction: discord.Interaction, heures: app_commands.Ch
             config=make_config(MAX_OUTPUT_BY_HOURS[duree_heures], system_instruction=FOLLOWUP_RULES),
         )
         response = await chat.send_message(prompt_final)
-        log_token_usage(prompt_final, response)
+        # Le system_instruction fait partie du prompt facturé : on l'inclut dans l'estimation
+        log_token_usage(f"{FOLLOWUP_RULES}\n{prompt_final}", response)
 
         answer = parse_response(response)
         if not answer.ok:
@@ -211,27 +212,44 @@ async def ask_question(interaction: discord.Interaction, heures: app_commands.Ch
                     name=f"❓ {' '.join(question.split())}"[:100],
                     auto_archive_duration=60,
                 )
-            except (discord.Forbidden, discord.HTTPException) as e:
+            except (discord.HTTPException, ValueError) as e:
+                # HTTPException couvre Forbidden ; ValueError = message sans info de serveur
                 print(f"Création du thread impossible (permission 'Create Public Threads' ?) : {e}")
+
+        if thread is not None:
+            try:
+                await send_long(thread, answer.text)
+            except discord.HTTPException as e:
+                # Thread créé mais impossible d'y écrire : on ne perd pas la réponse
+                print(f"Envoi dans le thread impossible (permission 'Send Messages in Threads' ?) : {e}")
+                thread = None
 
         if thread is None:
             await send_long(interaction.channel, answer.text)
             return
 
+        # Session enregistrée seulement une fois la réponse bien postée dans le thread
         usage = response.usage_metadata
         active_chats[thread.id] = ChatSession(
             chat=chat,
             owner_id=interaction.user.id,
             last_sync=last_sync,
+            # Tweets déjà dans le premier prompt mais enregistrés dans la marge de sync_point() :
+            # sans ça, la première mise à jour les renverrait comme "nouveaux".
+            sent_ids={t.id for t in tweets
+                      if t.inserted_at is not None and t.inserted_at.replace(tzinfo=UTC) > last_sync},
             prompt_tokens=usage.prompt_token_count if usage and usage.prompt_token_count else 0,
         )
-        await send_long(thread, answer.text)
-        await thread.send(
-            f"💬 Seul·e {interaction.user.mention} peut poser des questions de suivi ici. "
-            f"Les nouveaux tweets sont intégrés à chaque message "
-            f"(données initiales jusqu'à {datetime.now(UTC):%H:%M} UTC). "
-            f"La conversation se termine après {int(CHAT_TTL.total_seconds() // 3600)}h d'inactivité."
-        )
+        try:
+            await thread.send(
+                f"💬 Seul·e {interaction.user.mention} peut poser des questions de suivi ici. "
+                f"Les nouveaux tweets sont intégrés à chaque message "
+                f"(données initiales jusqu'à {datetime.now(UTC):%H:%M} UTC). "
+                f"La conversation se termine après {int(CHAT_TTL.total_seconds() // 3600)}h d'inactivité."
+            )
+        except discord.HTTPException as e:
+            # La réponse est déjà postée : pas de message d'erreur à l'utilisateur pour ce message d'info
+            print(f"Message d'info du thread non envoyé : {e}")
     except Exception as e:
         await interaction.followup.send(gemini_error_message(e, "answering the question"))
         print(f"Erreur lors de la réponse à la question : {e}")
@@ -268,10 +286,10 @@ async def summary(
         #récupérer groupe & cache
         if groupe:
             group = db.query(Group).filter(Group.name == groupe).first()
-            print("Groupe trouvé : ",group.name)
             if not group:
                 await interaction.followup.send(f"Le groupe {groupe} n'existe pas.")
                 return
+            print("Groupe trouvé : ",group.name)
 
             group_id = group.id
             keywords = db.query(Keyword).filter(Keyword.group_id == group_id, Keyword.is_active == True).all()
@@ -397,16 +415,34 @@ async def on_question_followup(message: discord.Message):
         if active_chats.get(thread_id) is not session:
             return
 
+        # Activité de l'utilisateur, même si l'appel échoue ensuite (429, réponse vide...) :
+        # la session ne doit pas expirer pendant qu'il essaie encore.
+        session.last_used = datetime.now(UTC)
+
         try:
             async with message.channel.typing():
                 update_block, n_new = fetch_update(session)
                 payload = f"{update_block}\n### QUESTION DE SUIVI :\n{question}" if n_new else question
 
+                # Vérifié AVANT l'envoi : chaque appel renvoie tout l'historique, donc un appel qui
+                # dépasserait le budget doit être évité, pas seulement constaté après coup.
+                if session.prompt_tokens + estimate_tokens(payload) > SESSION_TOKEN_BUDGET:
+                    end_session(thread_id)
+                    expired_threads.discard(thread_id)  # on prévient tout de suite, pas besoin de le refaire
+                    await message.reply("📦 Contexte trop long : relance /question pour continuer.")
+                    return
+
+                previous_tokens = session.prompt_tokens
                 response = await session.chat.send_message(
                     payload,
                     config=make_config(FOLLOWUP_MAX_OUTPUT_TOKENS, system_instruction=FOLLOWUP_RULES),
                 )
-            log_token_usage(payload, response)
+            # Le prompt réel contient tout l'historique : le comparer à l'estimation du seul message
+            # n'aurait aucun sens. On affiche plutôt ce que ce tour a ajouté.
+            usage = response.usage_metadata
+            if usage and usage.prompt_token_count:
+                print(f"Tokens du suivi : +{usage.prompt_token_count - previous_tokens} "
+                      f"(total {usage.prompt_token_count} / budget {SESSION_TOKEN_BUDGET})")
 
             answer = parse_response(response)
             if not answer.ok:
@@ -419,13 +455,14 @@ async def on_question_followup(message: discord.Message):
             session.last_sync = session.pending_sync
             session.sent_ids = session.pending_ids
             session.last_used = datetime.now(UTC)
-            usage = response.usage_metadata
-            session.prompt_tokens = usage.prompt_token_count if usage and usage.prompt_token_count else 0
+            if usage and usage.prompt_token_count:
+                session.prompt_tokens = usage.prompt_token_count  # sinon on garde l'ancienne valeur, pas 0
 
             if n_new:
                 await message.channel.send(f"🔄 *{n_new} nouveaux tweets intégrés à l'analyse.*")
             await send_long(message.channel, answer.text)
 
+            # Filet de sécurité : l'estimation d'avant l'appel a pu être trop basse
             if session.prompt_tokens > SESSION_TOKEN_BUDGET:
                 end_session(thread_id)
                 expired_threads.discard(thread_id)  # on vient de prévenir, pas besoin de le refaire
